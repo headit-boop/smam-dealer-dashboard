@@ -2,7 +2,7 @@
  * One report per tab (dropdown), with year / month filters, plus an outlet
  * filter for the two dealer-CA tabs. Data is read live from the Google Sheet.
  */
-const BUILD = "18 Dec 2026 17:55";
+const BUILD = "18 Dec 2026 18:00";
 const SHEET_ID = "15JZOzlxUKAStJpVLxFwRnbLMsHsV1f5B5_NeegUHVxA";
 
 const TABS = {
@@ -900,9 +900,9 @@ const VIEWS = {
     const wrap = el("div");
     wrap.innerHTML = '<p class="hint" style="margin:0 0 10px">Report Date Â· Maker Â· RTO Â· Count â€” live from VAHAN DATA HISTORY. ' +
       'Counts are month-to-date and reset on the 1st. ' +
-      '<a href="https://headit-boop.github.io/vahan-jk-dashboard/daily.html?v=20261218c" target="_blank" rel="noopener">Open in a new tab</a></p>';
+      '<a href="https://headit-boop.github.io/vahan-jk-dashboard/daily.html?v=20261218d" target="_blank" rel="noopener">Open in a new tab</a></p>';
     const frame = document.createElement("iframe");
-    frame.src = "https://headit-boop.github.io/vahan-jk-dashboard/daily.html?v=20261218c";
+    frame.src = "https://headit-boop.github.io/vahan-jk-dashboard/daily.html?v=20261218d";
     frame.title = "VAHAN Daily History Dashboard";
     frame.style.cssText = "width:100%;height:1750px;border:0;border-radius:12px;background:#08111f";
     wrap.appendChild(frame);
@@ -967,7 +967,7 @@ function render() {
   head.innerHTML = `<div><div class="brand">SMAM Automart Pvt Ltd Â· Jammu &amp; Kashmir</div>
     <h1>Dealership Dashboard</h1>
     <div class="sub">Choose a tab report â€” only that report is shown Â·
-      <a href="https://headit-boop.github.io/vahan-jk-dashboard/daily.html?v=20261218c" target="_blank" rel="noopener"
+      <a href="https://headit-boop.github.io/vahan-jk-dashboard/daily.html?v=20261218d" target="_blank" rel="noopener"
          style="color:#DBEAFE;font-weight:700;">VAHAN Daily History â†—</a></div></div>`;
   root.appendChild(head);
   root.appendChild(toolbar());
