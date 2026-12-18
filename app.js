@@ -2,7 +2,7 @@
  * One report per tab (dropdown), with year / month filters, plus an outlet
  * filter for the two dealer-CA tabs. Data is read live from the Google Sheet.
  */
-const BUILD = "04 Nov 2026 12:11";
+const BUILD = "18 Dec 2026 17:20";
 const SHEET_ID = "15JZOzlxUKAStJpVLxFwRnbLMsHsV1f5B5_NeegUHVxA";
 
 const TABS = {
@@ -16,9 +16,10 @@ const TABS = {
   tatarest: { gid: "1250415802", name: "TATA MOTORS REST DEALER AND SMAM COUNT", annual: false },
   rtoca:    { gid: "1456155471", name: "RTO SHEET DEALER CA WISE", annual: false, outlet: true },
   rtocaavg: { gid: "1456155471", name: "RTO CA — OUTLET & CA PERFORMANCE (3M / 6M / 12M)", annual: false, outlet: true, period: true },
-  billca:   { gid: "353226043",  name: "BILLING SHEET DEALER CA WISE", annual: false, outlet: true }
+  billca:   { gid: "353226043",  name: "BILLING SHEET DEALER CA WISE", annual: false, outlet: true },
+  daily:    { gid: "",          name: "VAHAN DAILY HISTORY", annual: false, daily: true }
 };
-const ORDER = ["both", "perf", "billing", "offtake", "smam", "jammu", "srinagar", "tatarest", "rtoca", "rtocaavg", "billca"];
+const ORDER = ["both", "perf", "billing", "offtake", "smam", "jammu", "srinagar", "tatarest", "rtoca", "rtocaavg", "billca", "daily"];
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const VALLEY = ["SRINAGAR","ANANTNAG","BARAMULLA","BUDGAM","PULWAMA",
                 "KUPWARA","GANDERBAL","BANDIPORA","KULGAM","SHOPIAN"];
@@ -893,6 +894,19 @@ const VIEWS = {
 
     return view;
 
+  },
+
+  daily: function () {
+    const wrap = el("div");
+    wrap.innerHTML = '<p class="hint" style="margin:0 0 10px">Report Date · Maker · RTO · Count — live from VAHAN DATA HISTORY. ' +
+      'Counts are month-to-date and reset on the 1st. ' +
+      '<a href="https://headit-boop.github.io/vahan-jk-dashboard/daily.html" target="_blank" rel="noopener">Open in a new tab</a></p>';
+    const frame = document.createElement("iframe");
+    frame.src = "https://headit-boop.github.io/vahan-jk-dashboard/daily.html?v=20261218";
+    frame.title = "VAHAN Daily History Dashboard";
+    frame.style.cssText = "width:100%;height:1750px;border:0;border-radius:12px;background:#08111f";
+    wrap.appendChild(frame);
+    return card("VAHAN Daily History", "Monthly-cumulative daily snapshots · Samba included · updated automatically", wrap);
   }
 
 };
@@ -916,10 +930,12 @@ function toolbar() {
     return wrap;
   };
   bar.appendChild(field("Report", "sel-report", ORDER.map(k => [k, TABS[k].name]), SEL.report));
-  bar.appendChild(field("Year", "sel-year", [["all", "All years"]]
-    .concat(IDX.years.slice().reverse().map(y => [String(y), String(y)])), String(SEL.year)));
-  bar.appendChild(field("Month", "sel-month",
-    [["all", "All months"]].concat(MONTHS.map((m, i) => [String(i + 1), m])), String(SEL.month)));
+  if (!TABS[SEL.report].daily) {
+    bar.appendChild(field("Year", "sel-year", [["all", "All years"]]
+      .concat(IDX.years.slice().reverse().map(y => [String(y), String(y)])), String(SEL.year)));
+    bar.appendChild(field("Month", "sel-month",
+      [["all", "All months"]].concat(MONTHS.map((m, i) => [String(i + 1), m])), String(SEL.month)));
+  }
   if (TABS[SEL.report].period) {
     bar.appendChild(field("Period", "sel-period", PERIODS, String(SEL.period)));
   }
@@ -950,7 +966,9 @@ function render() {
   const head = el("div", "top");
   head.innerHTML = `<div><div class="brand">SMAM Automart Pvt Ltd · Jammu &amp; Kashmir</div>
     <h1>Dealership Dashboard</h1>
-    <div class="sub">Choose a tab report — only that report is shown</div></div>`;
+    <div class="sub">Choose a tab report — only that report is shown ·
+      <a href="https://headit-boop.github.io/vahan-jk-dashboard/daily.html" target="_blank" rel="noopener"
+         style="color:#DBEAFE;font-weight:700;">VAHAN Daily History ↗</a></div></div>`;
   root.appendChild(head);
   root.appendChild(toolbar());
 
@@ -966,10 +984,15 @@ function render() {
   if (so) so.onchange = e => { SEL.outlet = e.target.value; syncUrl(); render(); };
 
   const title = el("div", "reporthead");
-  title.innerHTML = `<span class="pill">${TABS[SEL.report].name}</span>
-    <span class="muted">${y === "all" ? "all years" : y} · ${m === "all" ? "all months" : MONTHS[m - 1]}` +
-    (TABS[SEL.report].period ? ` · ${(PERIODS.find(p => p[0] === SEL.period) || ["", ""])[1]}` : "") +
-    (TABS[SEL.report].outlet && SEL.outlet !== "all" ? ` · outlet ${titleCase(SEL.outlet)}` : "") + `</span>`;
+  if (TABS[SEL.report].daily) {
+    title.innerHTML = `<span class="pill">${TABS[SEL.report].name}</span>
+      <span class="muted">Report Date · Maker · RTO · Count</span>`;
+  } else {
+    title.innerHTML = `<span class="pill">${TABS[SEL.report].name}</span>
+      <span class="muted">${y === "all" ? "all years" : y} · ${m === "all" ? "all months" : MONTHS[m - 1]}` +
+      (TABS[SEL.report].period ? ` · ${(PERIODS.find(p => p[0] === SEL.period) || ["", ""])[1]}` : "") +
+      (TABS[SEL.report].outlet && SEL.outlet !== "all" ? ` · outlet ${titleCase(SEL.outlet)}` : "") + `</span>`;
+  }
   root.appendChild(title);
 
   const body = el("div", "report");
@@ -1000,7 +1023,9 @@ async function boot() {
   root.innerHTML = `<div class="loading">Reading the Google Sheet…</div>`;
   try {
     const tabs = {};
-    await Promise.all(Object.entries(TABS).map(async ([k, t]) => { tabs[k] = await loadTab(t.gid); }));
+    await Promise.all(Object.entries(TABS).map(async ([k, t]) => {
+      tabs[k] = t.daily ? [] : await loadTab(t.gid);
+    }));
     IDX = buildIndex(tabs);
     const q = new URLSearchParams(location.search);
     if (q.get("report") && ORDER.includes(q.get("report"))) SEL.report = q.get("report");

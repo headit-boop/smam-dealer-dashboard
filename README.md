@@ -19,6 +19,7 @@ the URL, so a view can be bookmarked or shared
 | TATA MOTORS REST DEALER AND SMAM COUNT | our share of TATA |
 | RTO SHEET DEALER CA WISE | registrations per consultant |
 | BILLING SHEET DEALER CA WISE | invoices per consultant, cash discount |
+| VAHAN DAILY HISTORY | daily Vahan snapshots — report date, maker, RTO, count |
 
 Hidden tabs (`Sheet6`, `ORDER VEHICLES`) are not reported.
 
@@ -36,3 +37,4 @@ The workbook must stay shared as *anyone with the link → viewer*.
 python -m http.server 8000   # then open http://localhost:8000
 ```
 (file:// blocks the sheet fetch)
+
