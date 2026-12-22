@@ -2,7 +2,7 @@
  * One report per tab (dropdown), with year / month filters, plus an outlet
  * filter for the two dealer-CA tabs. Data is read live from the Google Sheet.
  */
-const BUILD = "22 Dec 2026 10:50";
+const BUILD = "22 Dec 2026 11:58";
 const SHEET_ID = "15JZOzlxUKAStJpVLxFwRnbLMsHsV1f5B5_NeegUHVxA";
 
 const TABS = {
@@ -570,12 +570,15 @@ const VIEWS = {
     const view = el("div");
     const years = FY_MODE && y !== "all" ? [Number(y)] : I.years.slice(-6);
     const sel = y === "all" ? I.years.at(-1) : y;
-    const headers = ["Month"].concat(years.flatMap(yy => [`${yearShort(yy)} R`, `${yearShort(yy)} W`]));
+    const headers = ["Month"].concat(years.flatMap(yy => [`${yearShort(yy)} R`, `${yearShort(yy)} W`, `${yearShort(yy)} VAHAN`]));
     const rows = MONTHS.map((mn, i) => rw([mn].concat(years.flatMap(yy => [
-      (I.sales.RETAIL[yy] || [])[i] || "–", (I.sales.WHOLESALE[yy] || [])[i] || "–"])),
+      (I.sales.RETAIL[yy] || [])[i] || "–",
+      (I.sales.WHOLESALE[yy] || [])[i] || "–",
+      (I.sales.VAHAN[yy] || [])[i] || "–"])),
       { cls: m !== "all" && i === m - 1 ? "sel" : "" }));
     const totals = ["TOTAL"].concat(years.flatMap(yy => [
-      sum12(I.sales.RETAIL[yy]), sum12(I.sales.WHOLESALE[yy])]));
+      sum12(I.sales.RETAIL[yy]), sum12(I.sales.WHOLESALE[yy]),
+      I.sales.VAHAN[yy] ? sum12(I.sales.VAHAN[yy]) : "–"]));
     view.appendChild(kpiRow([
       [`${yearLabel(sel)} retail`, fmt(sum12(I.sales.RETAIL[sel])),
         growth(sum12(I.sales.RETAIL[sel]), sum12(I.sales.RETAIL[sel - 1])), "units", "#0A4C95"],
@@ -589,8 +592,8 @@ const VIEWS = {
     view.appendChild(card(FY_MODE ? "Performance — month × FY" : "Performance — month × year",
       (m !== "all" ? `${MONTHS[m - 1]} highlighted · ` : "") +
       (FY_MODE && y !== "all"
-        ? `Retail (R) and wholesale (W) for FY ${fyShort(y)}.`
-        : "Retail (R) and wholesale (W) per month, last six " + (FY_MODE ? "FYs" : "years") + "."),
+        ? `Retail (R), wholesale (W) and VAHAN for FY ${fyShort(y)}.`
+        : "Retail (R), wholesale (W) and VAHAN per month, last six " + (FY_MODE ? "FYs" : "years") + "."),
       table(headers, rows.concat([`<tr class="tot">${rw(totals)}</tr>`]))));
     view.appendChild(card(FY_MODE ? "FY totals" : "Year totals",
       FY_MODE ? "Retail, wholesale and VAHAN by financial year." : "Retail, wholesale and VAHAN by year.",
