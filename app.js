@@ -2,7 +2,7 @@
  * One report per tab (dropdown), with year / month filters, plus an outlet
  * filter for the two dealer-CA tabs. Data is read live from the Google Sheet.
  */
-const BUILD = "22 Dec 2026 10:10";
+const BUILD = "22 Dec 2026 10:40";
 const SHEET_ID = "15JZOzlxUKAStJpVLxFwRnbLMsHsV1f5B5_NeegUHVxA";
 
 const TABS = {
@@ -20,9 +20,31 @@ const TABS = {
   daily:    { gid: "",          name: "VAHAN DAILY HISTORY", annual: false, daily: true }
 };
 const ORDER = ["both", "perf", "billing", "offtake", "smam", "jammu", "srinagar", "tatarest", "rtoca", "rtocaavg", "billca", "daily"];
-const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const CAL_MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const FY_MONTHS = ["Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec","Jan","Feb","Mar"];
+let MONTHS = CAL_MONTHS;
+let FY_MODE = false;
 const VALLEY = ["SRINAGAR","ANANTNAG","BARAMULLA","BUDGAM","PULWAMA",
                 "KUPWARA","GANDERBAL","BANDIPORA","KULGAM","SHOPIAN"];
+
+function fyShort(y) {
+  const s = Number(y);
+  return s + "-" + String((s + 1) % 100).padStart(2, "0");
+}
+function yearShort(y) {
+  return (FY_MODE && y !== "all") ? fyShort(y) : String(y);
+}
+function yearLabel(y) {
+  if (y === "all") return FY_MODE ? "All FYs" : "All years";
+  return FY_MODE ? "FY " + fyShort(y) : String(y);
+}
+function yearCardLabel(y) {
+  if (y === "all") return FY_MODE ? "All FYs" : "All years";
+  return FY_MODE ? "FY " + fyShort(y) : "Year " + y;
+}
+function fyCal(fy, fm) {
+  return fm <= 9 ? { y: Number(fy), m: fm + 3 } : { y: Number(fy) + 1, m: fm - 9 };
+}
 
 /* ------------------------------------------------------------------ helpers */
 function parseCsv(text) {
@@ -54,7 +76,7 @@ function dt(v) {
   if (m) { const y = +m[1]; return (y < 1990 || y > 2100) ? null : { y, m: +m[2], d: +m[3] }; }
   m = t.match(/^(\d{1,2})[-/ ]([A-Za-z]{3,})[-/ ](\d{2,4})/);
   if (m) {
-    const mi = MONTHS.findIndex(x => m[2].toLowerCase().startsWith(x.toLowerCase()));
+    const mi = CAL_MONTHS.findIndex(x => m[2].toLowerCase().startsWith(x.toLowerCase()));
     if (mi >= 0) { let y = +m[3]; if (y < 100) y += 2000; return { y, m: mi + 1, d: +m[1] }; }
   }
   m = t.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
@@ -67,7 +89,7 @@ function dt(v) {
 }
 const monthIdx = v => {
   const t = s(v).slice(0, 3).toLowerCase();
-  const i = MONTHS.findIndex(x => x.toLowerCase() === t);
+  const i = CAL_MONTHS.findIndex(x => x.toLowerCase() === t);
   return i >= 0 ? i + 1 : 0;
 };
 const fmt = (x, d = 0) =>
@@ -270,6 +292,113 @@ function buildIndex(T) {
            outlets: [...outlets].sort() };
 }
 
+/* ------------------------------------------------------ financial-year index */
+function buildFYIndex(cal) {
+  const calYears = cal.years.map(Number).filter(n => isFinite(n));
+  if (!calYears.length) return cal;
+  const minY = Math.min(...calYears), maxY = Math.max(...calYears);
+  const candidates = [];
+  for (let fy = minY - 1; fy <= maxY; fy++) candidates.push(fy);
+
+  function hasData(fy) {
+    for (let fm = 1; fm <= 12; fm++) {
+      const c = fyCal(fy, fm);
+      if ((cal.sales.RETAIL[c.y] || [])[c.m - 1] ||
+          (cal.sales.WHOLESALE[c.y] || [])[c.m - 1] ||
+          (cal.sales.VAHAN[c.y] || [])[c.m - 1]) return true;
+      for (const key of ["billing", "offtake", "smam", "jammu", "tatarest", "caReg", "caBill"]) {
+        if (((cal[key] || {})[c.y] || {})[c.m]) return true;
+      }
+    }
+    return false;
+  }
+  const fys = candidates.filter(hasData);
+
+  const out = {
+    sales: { RETAIL: {}, WHOLESALE: {}, VAHAN: {} },
+    models: {}, unmapped: {}, billing: {}, offtake: {}, offtakeModel: {},
+    ageY: {}, ageYM: {}, smam: {}, jammu: {},
+    srinagar: { months: cal.srinagar.months, byFY: {} },
+    tatarest: {}, caReg: {}, caBill: {}, valley: {},
+    years: fys.slice(), ranges: cal.ranges, outlets: cal.outlets.slice()
+  };
+
+  for (const st of ["RETAIL", "WHOLESALE", "VAHAN"]) {
+    for (const fy of fys) {
+      const arr = new Array(12).fill(0);
+      for (let fm = 1; fm <= 12; fm++) {
+        const c = fyCal(fy, fm);
+        const src = cal.sales[st][c.y];
+        if (src) arr[fm - 1] = src[c.m - 1] || 0;
+      }
+      out.sales[st][fy] = arr;
+    }
+  }
+
+  function projectMonths(src) {
+    const dst = {};
+    for (const fy of fys) {
+      const months = {};
+      for (let fm = 1; fm <= 12; fm++) {
+        const c = fyCal(fy, fm);
+        const val = ((src || {})[c.y] || {})[c.m];
+        if (val) months[fm] = mergeDeep({}, val);
+      }
+      if (Object.keys(months).length) dst[fy] = months;
+    }
+    return dst;
+  }
+
+  out.billing = projectMonths(cal.billing);
+  out.offtake = projectMonths(cal.offtake);
+  out.smam = projectMonths(cal.smam);
+  out.jammu = projectMonths(cal.jammu);
+  out.tatarest = projectMonths(cal.tatarest);
+  out.caReg = projectMonths(cal.caReg);
+  out.caBill = projectMonths(cal.caBill);
+  out.ageYM = projectMonths(cal.ageYM);
+  out.models = projectMonths(cal.models);
+
+  for (const fy of fys) {
+    const arr = new Array(13).fill(0);
+    for (let fm = 1; fm <= 12; fm++) {
+      const c = fyCal(fy, fm);
+      const src = cal.unmapped[c.y];
+      if (src) arr[fm] = src[c.m] || 0;
+    }
+    out.unmapped[fy] = arr;
+  }
+
+  for (const fy of fys) {
+    const age = {};
+    for (const month of Object.values(out.ageYM[fy] || {})) mergeDeep(age, month);
+    out.ageY[fy] = age;
+
+    const models = {};
+    for (const month of Object.values(out.offtake[fy] || {})) mergeDeep(models, month.model || {});
+    out.offtakeModel[fy] = models;
+
+    const srinMonths = {};
+    for (let fm = 1; fm <= 12; fm++) {
+      const c = fyCal(fy, fm);
+      if (c.y === maxY && cal.srinagar.months[c.m]) {
+        srinMonths[fm] = mergeDeep({}, cal.srinagar.months[c.m]);
+      }
+    }
+    out.srinagar.byFY[fy] = srinMonths;
+
+    let valleyCount = 0;
+    for (const month of Object.values(out.smam[fy] || {})) {
+      for (const [office, n] of Object.entries(month.office || {})) {
+        if (VALLEY.some(v => office.toUpperCase().includes(v))) valleyCount += n;
+      }
+    }
+    out.valley[fy] = valleyCount;
+  }
+
+  return out;
+}
+
 /* --------------------------------------------------------------- aggregates */
 function mergeDeep(a, b) {
   for (const [k, v] of Object.entries(b || {})) {
@@ -375,7 +504,7 @@ function periodInfo(I, key, y, period, m) {
     months = Array.from({ length: anchor - start + 1 }, (_, i) => start + i);
   }
   const label = period === "month" ? MONTHS[anchor - 1]
-    : period === "ytd" ? `Janâ€“${MONTHS[anchor - 1]}`
+    : period === "ytd" ? `${MONTHS[0]}â€“${MONTHS[anchor - 1]}`
       : `${MONTHS[months[0] - 1]}â€“${MONTHS[months[months.length - 1] - 1]}`;
   return { cy, map, months, anchor, label };
 }
@@ -386,38 +515,38 @@ const VIEWS = {
     const R = I.sales.RETAIL, W = I.sales.WHOLESALE, V = I.sales.VAHAN;
     const yrs = y === "all" ? I.years : [y];
     const has = yrs.some(yy => sum12(R[yy]) + sum12(W[yy]) + sum12(V[yy]));
-    if (!has) return empty(`BOTH DATA has no sales for ${y}.`, `The tab covers ${rangeText(I, "both")}.`);
+    if (!has) return empty(`BOTH DATA has no sales for ${yearLabel(y)}.`, `The tab covers ${rangeText(I, "both")}.`);
     const pick = (S, yy) => (m === "all" ? sum12(S[yy]) : ((S[yy] || [])[m - 1] || 0));
     const lastY = yrs[yrs.length - 1];
-    const label = m === "all" ? `${lastY}` : `${MONTHS[m - 1]} ${lastY}`;
+    const label = m === "all" ? yearLabel(lastY) : `${MONTHS[m - 1]} ${yearShort(lastY)}`;
     const view = el("div");
     view.appendChild(kpiRow([
       ["Retail", fmt(pick(R, lastY)), null, `${label} units delivered`, "#0A4C95"],
       ["Wholesale", fmt(pick(W, lastY)), null, `${label} units billed`, "#128C7E"],
       ["VAHAN", fmt(pick(V, lastY)), null, `${label} registrations`, "#6C4AB6"],
       ["Retail growth", pct(growth(sum12(R[lastY]), sum12(R[lastY - 1])) * 100),
-        growth(sum12(R[lastY]), sum12(R[lastY - 1])) * 100, "vs previous year", "#C0392B"]
+        growth(sum12(R[lastY]), sum12(R[lastY - 1])) * 100, "vs previous " + (FY_MODE ? "FY" : "year"), "#C0392B"]
     ]));
     const g1 = el("div", "grid2a");
-    g1.appendChild(card(`Retail Â· wholesale Â· VAHAN â€” ${lastY}`,
+    g1.appendChild(card(`Retail Â· wholesale Â· VAHAN â€” ${yearLabel(lastY)}`,
       m === "all" ? "Monthly volumes from BOTH DATA." : `${MONTHS[m - 1]} is highlighted in the table.`,
       monthlyChart([
         { name: "Retail", color: "#0A4C95", values: MONTHS.map((_, i) => (R[lastY] || [])[i] || 0) },
         { name: "Wholesale", color: "#128C7E", values: MONTHS.map((_, i) => (W[lastY] || [])[i] || 0) },
         { name: "VAHAN", color: "#8E7CC3", values: MONTHS.map((_, i) => (V[lastY] || [])[i] || 0) }
       ])));
-    g1.appendChild(card("Monthly detail", `Year ${lastY} Â· retail last year alongside`,
+    g1.appendChild(card("Monthly detail", `${yearLabel(lastY)} Â· retail last ${FY_MODE ? "FY" : "year"} alongside`,
       table(["Month", "Retail", "Wholesale", "VAHAN", { v: "Retail LY", cls: "dim" }],
         MONTHS.map((mn, i) => rw([mn, (R[lastY] || [])[i] || "â€“", (W[lastY] || [])[i] || "â€“",
           (V[lastY] || [])[i] || "â€“", { v: (R[lastY - 1] || [])[i] || "â€“", cls: "dim" }],
           { cls: m !== "all" && i === m - 1 ? "sel" : "" })))));
     view.appendChild(g1);
     const g2 = el("div", "grid2");
-    g2.appendChild(card("Year by year", "Every year present in the data.",
-      table(["Year", "Retail", "Wholesale", "VAHAN", "Growth"],
+    g2.appendChild(card(FY_MODE ? "FY by FY" : "Year by year", "Every year present in the data.",
+      table([FY_MODE ? "FY" : "Year", "Retail", "Wholesale", "VAHAN", "Growth"],
         I.years.slice().reverse().map(yy => {
           const g = growth(sum12(R[yy]), sum12(R[yy - 1]));
-          return rw([String(yy) + (yy === lastY ? " YTD" : ""), sum12(R[yy]), sum12(W[yy]), sum12(V[yy]) || "â€“",
+          return rw([yearShort(yy) + (yy === lastY ? " YTD" : ""), sum12(R[yy]), sum12(W[yy]), sum12(V[yy]) || "â€“",
             { v: g == null ? "â€“" : pct(g * 100), cls: g == null ? "dim" : (g >= 0 ? "pos" : "neg") }],
             { cls: y === yy ? "sel" : "" });
         }))));
@@ -441,27 +570,29 @@ const VIEWS = {
     const view = el("div");
     const years = I.years.slice(-6);
     const sel = y === "all" ? I.years.at(-1) : y;
-    const headers = ["Month"].concat(years.flatMap(yy => [`${yy} R`, `${yy} W`]));
+    const headers = ["Month"].concat(years.flatMap(yy => [`${yearShort(yy)} R`, `${yearShort(yy)} W`]));
     const rows = MONTHS.map((mn, i) => rw([mn].concat(years.flatMap(yy => [
       (I.sales.RETAIL[yy] || [])[i] || "â€“", (I.sales.WHOLESALE[yy] || [])[i] || "â€“"])),
       { cls: m !== "all" && i === m - 1 ? "sel" : "" }));
     const totals = ["TOTAL"].concat(years.flatMap(yy => [
       sum12(I.sales.RETAIL[yy]), sum12(I.sales.WHOLESALE[yy])]));
     view.appendChild(kpiRow([
-      [`${sel} retail`, fmt(sum12(I.sales.RETAIL[sel])),
+      [`${yearLabel(sel)} retail`, fmt(sum12(I.sales.RETAIL[sel])),
         growth(sum12(I.sales.RETAIL[sel]), sum12(I.sales.RETAIL[sel - 1])), "units", "#0A4C95"],
-      [`${sel} wholesale`, fmt(sum12(I.sales.WHOLESALE[sel])),
+      [`${yearLabel(sel)} wholesale`, fmt(sum12(I.sales.WHOLESALE[sel])),
         growth(sum12(I.sales.WHOLESALE[sel]), sum12(I.sales.WHOLESALE[sel - 1])), "units", "#128C7E"],
-      [`${sel} VAHAN`, fmt(sum12(I.sales.VAHAN[sel])),
+      [`${yearLabel(sel)} VAHAN`, fmt(sum12(I.sales.VAHAN[sel])),
         growth(sum12(I.sales.VAHAN[sel]), sum12(I.sales.VAHAN[sel - 1])), "registrations", "#6C4AB6"],
-      ["Years covered", String(I.years.length), null, `${I.years[0]}â€“${I.years.at(-1)}`, "#5B6B82"]
+      [FY_MODE ? "FYs covered" : "Years covered", String(I.years.length), null,
+        `${yearShort(I.years[0])}â€“${yearShort(I.years.at(-1))}`, "#5B6B82"]
     ]));
-    view.appendChild(card("Perfromance â€” month Ã— year",
-      (m !== "all" ? `${MONTHS[m - 1]} highlighted Â· ` : "") + "Retail (R) and wholesale (W) per month, last six years.",
+    view.appendChild(card(FY_MODE ? "Performance â€” month Ã— FY" : "Perfromance â€” month Ã— year",
+      (m !== "all" ? `${MONTHS[m - 1]} highlighted Â· ` : "") + "Retail (R) and wholesale (W) per month, last six " + (FY_MODE ? "FYs" : "years") + ".",
       table(headers, rows.concat([`<tr class="tot">${rw(totals)}</tr>`]))));
-    view.appendChild(card("Year totals", "Retail, wholesale and VAHAN by year.",
-      table(["Year", "Retail", "Wholesale", "VAHAN"],
-        I.years.slice().reverse().map(yy => rw([yy, fmt(sum12(I.sales.RETAIL[yy])),
+    view.appendChild(card(FY_MODE ? "FY totals" : "Year totals",
+      FY_MODE ? "Retail, wholesale and VAHAN by financial year." : "Retail, wholesale and VAHAN by year.",
+      table([FY_MODE ? "FY" : "Year", "Retail", "Wholesale", "VAHAN"],
+        I.years.slice().reverse().map(yy => rw([yearShort(yy), fmt(sum12(I.sales.RETAIL[yy])),
           fmt(sum12(I.sales.WHOLESALE[yy])), fmt(sum12(I.sales.VAHAN[yy]))],
           { cls: yy === sel ? "sel" : "" })))));
     return view;
@@ -471,7 +602,7 @@ const VIEWS = {
     const map = yearMap(I.billing, y);
     const ms = monthList(map, m);
     const count = sumField(ms, "count");
-    if (!count) return empty(`BILLING REGISTER MIS has no invoices for ${y}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
+    if (!count) return empty(`BILLING REGISTER MIS has no invoices for ${yearLabel(y)}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
       `The register covers ${rangeText(I, "billing")}.`);
     const margin = sumField(ms, "margin");
     const fin = mergeCounters(ms, "fin"), sp = mergeCounters(ms, "sp"), dist = mergeCounters(ms, "dist");
@@ -487,7 +618,7 @@ const VIEWS = {
     g.appendChild(card("Sales consultants", "Invoices raised.", barsTable(topN(sp, 15))));
     g.appendChild(card("Customer districts", "From the address column.", barsTable(topN(dist, 12))));
     view.appendChild(g);
-    view.appendChild(card("Month by month", y === "all" ? "All years" : `Year ${y}`,
+    view.appendChild(card("Month by month", yearCardLabel(y),
       table(["Month", "Invoices", "Margin"], MONTHS.map((mn, i) =>
         rw([mn, fmt((map[i + 1] || {}).count || 0), inr((map[i + 1] || {}).margin || 0)],
           { cls: m !== "all" && i === m - 1 ? "sel" : "" })))));
@@ -498,7 +629,7 @@ const VIEWS = {
     const map = yearMap(I.offtake, y);
     const ms = monthList(map, m);
     const count = sumField(ms, "count");
-    if (!count) return empty(`OFF TAKE REPORT MIS has no rows for ${y}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
+    if (!count) return empty(`OFF TAKE REPORT MIS has no rows for ${yearLabel(y)}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
       `The tab covers ${rangeText(I, "offtake")}.`);
     const vahan = sumField(ms, "vahan");
     const phys = mergeCounters(ms, "phys");
@@ -519,7 +650,7 @@ const VIEWS = {
     g.appendChild(card("Stock ageing", "Chassis age in days.", barsTable(Object.entries(age))));
     g.appendChild(card("Models taken", "By product line.", barsTable(topN(models, 12))));
     view.appendChild(g);
-    view.appendChild(card("Month by month", y === "all" ? "All years" : `Year ${y}`,
+    view.appendChild(card("Month by month", yearCardLabel(y),
       table(["Month", "Off-take", "VAHAN OK"], MONTHS.map((mn, i) =>
         rw([mn, fmt((map[i + 1] || {}).count || 0), fmt((map[i + 1] || {}).vahan || 0)],
           { cls: m !== "all" && i === m - 1 ? "sel" : "" })))));
@@ -530,7 +661,7 @@ const VIEWS = {
     const map = yearMap(I.smam, y);
     const ms = monthList(map, m);
     const reg = sumField(ms, "reg");
-    if (!reg) return empty(`SMAM RTO SHEET has no registrations for ${y}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
+    if (!reg) return empty(`SMAM RTO SHEET has no registrations for ${yearLabel(y)}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
       `The tab covers ${rangeText(I, "smam")}.`);
     const appr = sumField(ms, "appr"), pend = sumField(ms, "pend");
     const fees = sumField(ms, "fees"), tax = sumField(ms, "tax");
@@ -546,7 +677,7 @@ const VIEWS = {
       table(["Office", "Regs", "Approved", "Pending"],
         topN(office, 25).map(([name, n]) => rw([name, fmt(n), fmt(officeAppr[name] || 0),
           fmt(n - (officeAppr[name] || 0))])))));
-    view.appendChild(card("Month by month", y === "all" ? "All years" : `Year ${y}`,
+    view.appendChild(card("Month by month", yearCardLabel(y),
       table(["Month", "Regs", "Approved", "Pending", "Fees", "MV tax"], MONTHS.map((mn, i) =>
         rw([mn, fmt((map[i + 1] || {}).reg || 0), fmt((map[i + 1] || {}).appr || 0),
           fmt((map[i + 1] || {}).pend || 0), inr((map[i + 1] || {}).fees || 0),
@@ -557,17 +688,17 @@ const VIEWS = {
   jammu(I, y, m) {
     const cy = y === "all" ? I.years.at(-1) : y;
     const ymap = I.jammu[cy];
-    if (!ymap) return empty(`JAMMU DIVISION RTO SHEET has no data for ${cy}.`, `The tab covers ${rangeText(I, "jammu")}.`);
+    if (!ymap) return empty(`JAMMU DIVISION RTO SHEET has no data for ${yearLabel(cy)}.`, `The tab covers ${rangeText(I, "jammu")}.`);
     const cur = monthTotals(ymap, m);
     const view = el("div");
     view.appendChild(kpiRow([
-      ["Industry", fmt(cur.industry || 0), null, m === "all" ? `PV registrations ${cy}` : `${MONTHS[m - 1]} ${cy}`, "#0A4C95"],
+      ["Industry", fmt(cur.industry || 0), null, m === "all" ? `PV registrations ${yearLabel(cy)}` : `${MONTHS[m - 1]} ${yearShort(cy)}`, "#0A4C95"],
       ["TATA", fmt(cur.tata || 0), null, "units", "#128C7E"],
       ["TATA share", pct(cur.industry ? cur.tata / cur.industry * 100 : null), null, "of industry", "#6C4AB6"],
       ["Largest rival", Object.entries(cur.makers || {}).filter(([k]) => !k.startsWith("TATA"))
         .sort((a, b) => b[1] - a[1])[0]?.[0] || "â€“", null, "other maker", "#C0392B"]
     ]));
-    view.appendChild(card(`Month by month â€” ${cy}`, "Industry and TATA per month. Pick a month above to drill in.",
+    view.appendChild(card(`Month by month â€” ${yearCardLabel(cy)}`, "Industry and TATA per month. Pick a month above to drill in.",
       table(["Month", "Industry", "TATA", "TATA share"], MONTHS.map((mn, i) => {
         const M = ymap[i + 1] || {};
         return rw([mn, fmt(M.industry || 0), fmt(M.tata || 0),
@@ -578,7 +709,7 @@ const VIEWS = {
       rto: k, industry: v.ind, tata: v.tata,
       tataShare: v.ind ? v.tata / v.ind * 100 : null
     })).sort((a, b) => b.industry - a.industry);
-    view.appendChild(card(`RTO / ARTO â€” ${cy}${m === "all" ? "" : " Â· " + MONTHS[m - 1]}`,
+    view.appendChild(card(`RTO / ARTO â€” ${yearLabel(cy)}${m === "all" ? "" : " Â· " + MONTHS[m - 1]}`,
       "Volume and TATA share in each office for the selection.",
       table(["RTO", "Industry", "TATA", "TATA share"],
         rto.slice(0, 15).map(r => rw([r.rto, fmt(r.industry), fmt(r.tata), pct(r.tataShare)])))));
@@ -589,25 +720,28 @@ const VIEWS = {
 
   srinagar(I, y, m) {
     const S = I.srinagar;
-    const cur = monthTotals(S.months, m);
-    if (!cur.industry) return empty(`SRINAGAR DIVISION RTO SHEET has no data for ${m === "all" ? "this year" : MONTHS[m - 1]}.`,
-      `The tab covers ${rangeText(I, "jammu") ? "" : ""}Janâ€“Dec 2026.`);
+    const months = (FY_MODE && y !== "all" && S.byFY) ? (S.byFY[y] || {}) : S.months;
+    const sourceLabel = FY_MODE ? yearLabel(y === "all" ? "all" : y) : "2026";
+    const cur = monthTotals(months, m);
+    if (!cur.industry) return empty(`SRINAGAR DIVISION RTO SHEET has no data for ${m === "all" ? sourceLabel : MONTHS[m - 1]}.`,
+      `The tab covers ${sourceLabel}.`);
     const view = el("div");
+    const valley = y === "all" ? sum(I.valley) : (I.valley[y] || 0);
     view.appendChild(kpiRow([
-      ["Industry", fmt(cur.industry), null, m === "all" ? "PV registrations 2026" : `${MONTHS[m - 1]} 2026`, "#0A4C95"],
+      ["Industry", fmt(cur.industry), null, m === "all" ? `PV registrations ${sourceLabel}` : `${MONTHS[m - 1]} ${sourceLabel}`, "#0A4C95"],
       ["TATA", fmt(cur.tata), null, "units", "#128C7E"],
       ["TATA share", pct(cur.industry ? cur.tata / cur.industry * 100 : null), null, "of industry", "#6C4AB6"],
-      ["Our valley registrations", fmt(sum(I.valley)), null, "SMAM RTO sheet (year)", "#C0392B"]
+      ["Our valley registrations", fmt(valley), null, "SMAM RTO sheet", "#C0392B"]
     ]));
-    view.appendChild(card("Month by month â€” 2026", "Industry and TATA per month.",
+    view.appendChild(card(`Month by month â€” ${sourceLabel}`, "Industry and TATA per month.",
       table(["Month", "Industry", "TATA", "TATA share"], MONTHS.map((mn, i) => {
-        const M = S.months[i + 1] || {};
+        const M = months[i + 1] || {};
         return rw([mn, fmt(M.industry || 0), fmt(M.tata || 0),
           pct(M.industry ? M.tata / M.industry * 100 : null)],
           { cls: m !== "all" && i === m - 1 ? "sel" : "" });
       }))));
     const g = el("div", "grid2");
-    g.appendChild(card(`By RTO â€” ${m === "all" ? "2026" : MONTHS[m - 1] + " 2026"}`, "Industry volume per office.",
+    g.appendChild(card(`By RTO â€” ${m === "all" ? sourceLabel : MONTHS[m - 1] + " " + sourceLabel}`, "Industry volume per office.",
       table(["RTO", "Units", "Share"], topN(cur.rto, 15).map(([k, v]) => rw([k, fmt(v),
         pct(cur.industry ? v / cur.industry * 100 : null)])))));
     g.appendChild(card("Maker mix", "Who sells in the valley.", barsTable(topN(cur.makers, 12))));
@@ -618,18 +752,18 @@ const VIEWS = {
   tatarest(I, y, m) {
     const cy = y === "all" ? I.years.at(-1) : y;
     const ymap = I.tatarest[cy];
-    if (!ymap) return empty(`TATA MOTORS REST DEALER AND SMAM COUNT has no data for ${cy}.`,
+    if (!ymap) return empty(`TATA MOTORS REST DEALER AND SMAM COUNT has no data for ${yearLabel(cy)}.`,
       `The tab covers ${rangeText(I, "tatarest")}.`);
     const cur = monthTotals(ymap, m);
     const rest = (cur.overall || 0) - (cur.smam || 0);
     const view = el("div");
     view.appendChild(kpiRow([
-      ["Overall count", fmt(cur.overall || 0), null, m === "all" ? `${cy} all TATA` : `${MONTHS[m - 1]} ${cy}`, "#0A4C95"],
+      ["Overall count", fmt(cur.overall || 0), null, m === "all" ? `${yearLabel(cy)} all TATA` : `${MONTHS[m - 1]} ${yearShort(cy)}`, "#0A4C95"],
       ["SMAM count", fmt(cur.smam || 0), null, "our registrations", "#128C7E"],
       ["Rest dealer count", fmt(rest), null, "other TATA dealers", "#E07B00"],
       ["SMAM market share", pct(cur.overall ? cur.smam / cur.overall * 100 : null), null, "of overall TATA", "#C0392B"]
     ]));
-    view.appendChild(card(`Month by month â€” ${cy}`,
+    view.appendChild(card(`Month by month â€” ${yearCardLabel(cy)}`,
       "Overall TATA = SMAM + rest dealers. A month shown as â€“ means the overall TATA count is missing in that tab.",
       table(["Month", "Overall count", "SMAM count", "Rest dealer", "SMAM share", "Rest dealer share"],
         MONTHS.map((mn, i) => {
@@ -655,7 +789,7 @@ const VIEWS = {
         smamShare: v.overall ? v.smam / v.overall * 100 : null,
         restShare: r == null ? null : r / v.overall * 100 };
     }).sort((a, b) => b.overall - a.overall);
-    view.appendChild(card(`By RTO / ARTO â€” ${cy}${m === "all" ? "" : " Â· " + MONTHS[m - 1]}`,
+    view.appendChild(card(`By RTO / ARTO â€” ${yearLabel(cy)}${m === "all" ? "" : " Â· " + MONTHS[m - 1]}`,
       "Split of overall TATA volume between our dealership and other TATA dealers.",
       table(["RTO", "Overall", "SMAM", "Rest dealer", "SMAM share", "Rest share"],
         rows.slice(0, 20).map(r => rw([r.rto, fmt(r.overall), fmt(r.smam),
@@ -673,7 +807,7 @@ const VIEWS = {
 
     const scAll = mergeCounters(ms, "sc");
 
-    if (!sum(scAll)) return empty(`RTO SHEET DEALER CA WISE has no registrations for ${y}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
+    if (!sum(scAll)) return empty(`RTO SHEET DEALER CA WISE has no registrations for ${yearLabel(y)}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
 
       `The tab covers ${rangeText(I, "rtoca")}.`);
 
@@ -731,7 +865,7 @@ const VIEWS = {
 
     view.appendChild(g);
 
-    view.appendChild(card("Month by month", y === "all" ? "All years" : `Year ${y}`,
+    view.appendChild(card("Month by month", yearCardLabel(y),
 
       table(["Month", "Registrations", "Outlets active"], MONTHS.map((mn, i) => {
 
@@ -800,7 +934,7 @@ const VIEWS = {
           pct((picked ? sum(scPicked) : regs) ? v / (picked ? sum(scPicked) : regs) * 100 : null)])))));
     view.appendChild(g);
 
-    view.appendChild(card("Month by month", `${P.cy} Â· selected period highlighted`,
+    view.appendChild(card("Month by month", `${yearLabel(P.cy)} Â· selected period highlighted`,
       table(["Month", "Registrations", "CAs", "Outlets active", "Avg / CA"], MONTHS.map((mn, i) => {
         const M = P.map[String(i + 1)] || {};
         const n = sum(M.sc || {}), nc = Object.keys(M.sc || {}).length;
@@ -820,7 +954,7 @@ const VIEWS = {
 
     const scAll = mergeCounters(ms, "sc");
 
-    if (!sum(scAll)) return empty(`BILLING SHEET DEALER CA WISE has no invoices for ${y}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
+    if (!sum(scAll)) return empty(`BILLING SHEET DEALER CA WISE has no invoices for ${yearLabel(y)}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
 
       `The tab covers ${rangeText(I, "billca")}.`);
 
@@ -880,7 +1014,7 @@ const VIEWS = {
 
     view.appendChild(g);
 
-    view.appendChild(card("Month by month", y === "all" ? "All years" : `Year ${y}`,
+    view.appendChild(card("Month by month", yearCardLabel(y),
 
       table(["Month", "Invoices", "Outlets active", "Cash discount"], MONTHS.map((mn, i) => {
 
@@ -912,8 +1046,8 @@ const VIEWS = {
 };
 
 /* -------------------------------------------------------------------- boot */
-let IDX = null;
-const SEL = { report: "both", year: null, month: "all", outlet: "all", period: "ytd" };
+let IDX = null, IDX_CAL = null, IDX_FY = null;
+const SEL = { report: "both", year: null, month: "all", fy: "none", outlet: "all", period: "ytd" };
 
 function toolbar() {
   const bar = el("div", "toolbar");
@@ -931,10 +1065,23 @@ function toolbar() {
   };
   bar.appendChild(field("Report", "sel-report", ORDER.map(k => [k, TABS[k].name]), SEL.report));
   if (!TABS[SEL.report].daily) {
-    bar.appendChild(field("Year", "sel-year", [["all", "All years"]]
-      .concat(IDX.years.slice().reverse().map(y => [String(y), String(y)])), String(SEL.year)));
+    bar.appendChild(field("Financial Year", "sel-fy",
+      [["none", "Calendar year"], ["all", "All financial years"]]
+        .concat(IDX_FY.years.slice().reverse().map(y =>
+          [String(y), "FY " + fyShort(y) + " (Apr-Mar)"])),
+      String(SEL.fy)));
+    if (SEL.fy === "none") {
+      bar.appendChild(field("Year", "sel-year", [["all", "All years"]]
+        .concat(IDX_CAL.years.slice().reverse().map(y => [String(y), String(y)])), String(SEL.year)));
+    }
     bar.appendChild(field("Month", "sel-month",
-      [["all", "All months"]].concat(MONTHS.map((m, i) => [String(i + 1), m])), String(SEL.month)));
+      (SEL.fy === "none"
+        ? [["all", "All months"]].concat(CAL_MONTHS.map((m, i) => [String(i + 1), m]))
+        : [["all", "All FY months (Apr-Mar)"]].concat(FY_MONTHS.map((m, i) => {
+            const c = SEL.fy === "all" ? null : fyCal(SEL.fy, i + 1);
+            return [String(i + 1), c ? m + " " + c.y : m];
+          }))),
+      String(SEL.month)));
   }
   if (TABS[SEL.report].period) {
     bar.appendChild(field("Period", "sel-period", PERIODS, String(SEL.period)));
@@ -953,7 +1100,9 @@ function toolbar() {
 
 function syncUrl() {
   try {
-    const q = new URLSearchParams({ report: SEL.report, year: SEL.year, month: SEL.month });
+    const q = new URLSearchParams({ report: SEL.report, month: SEL.month });
+    if (SEL.fy === "none") q.set("year", String(SEL.year));
+    else q.set("fy", SEL.fy === "all" ? "all" : fyShort(SEL.fy));
     if (TABS[SEL.report].period) q.set("period", SEL.period);
     if (TABS[SEL.report].outlet && SEL.outlet !== "all") q.set("outlet", SEL.outlet);
     history.replaceState(null, "", "?" + q.toString());
@@ -963,6 +1112,9 @@ function syncUrl() {
 function render() {
   const root = document.getElementById("app");
   root.innerHTML = "";
+  FY_MODE = SEL.fy !== "none";
+  MONTHS = FY_MODE ? FY_MONTHS : CAL_MONTHS;
+  IDX = FY_MODE ? IDX_FY : IDX_CAL;
   const head = el("div", "top");
   head.innerHTML = `<div><div class="brand">SMAM Automart Pvt Ltd Â· Jammu &amp; Kashmir</div>
     <h1>Dealership Dashboard</h1>
@@ -972,10 +1124,13 @@ function render() {
   root.appendChild(head);
   root.appendChild(toolbar());
 
-  const y = SEL.year, m = SEL.month;
+  const y = FY_MODE ? (SEL.fy === "all" ? "all" : Number(SEL.fy)) : SEL.year;
+  const m = SEL.month;
   document.getElementById("sel-report").onchange = e => {
     SEL.report = e.target.value; SEL.outlet = "all"; syncUrl(); render();
   };
+  const sf = document.getElementById("sel-fy");
+  if (sf) sf.onchange = e => { SEL.fy = e.target.value; SEL.month = "all"; syncUrl(); render(); };
   const sy = document.getElementById("sel-year");
   if (sy) sy.onchange = e => { SEL.year = e.target.value; syncUrl(); render(); };
   const sm = document.getElementById("sel-month");
@@ -991,7 +1146,7 @@ function render() {
       <span class="muted">Report Date Â· Maker Â· RTO Â· Count</span>`;
   } else {
     title.innerHTML = `<span class="pill">${TABS[SEL.report].name}</span>
-      <span class="muted">${y === "all" ? "all years" : y} Â· ${m === "all" ? "all months" : MONTHS[m - 1]}` +
+      <span class="muted">${yearLabel(y)} Â· ${m === "all" ? (SEL.fy === "none" ? "all months" : "all months (Apr-Mar)") : MONTHS[m - 1]}` +
       (TABS[SEL.report].period ? ` Â· ${(PERIODS.find(p => p[0] === SEL.period) || ["", ""])[1]}` : "") +
       (TABS[SEL.report].outlet && SEL.outlet !== "all" ? ` Â· outlet ${titleCase(SEL.outlet)}` : "") + `</span>`;
   }
@@ -1028,18 +1183,30 @@ async function boot() {
     await Promise.all(Object.entries(TABS).map(async ([k, t]) => {
       tabs[k] = t.daily ? [] : await loadTab(t.gid);
     }));
-    IDX = buildIndex(tabs);
+    IDX_CAL = buildIndex(tabs);
+    IDX_FY = buildFYIndex(IDX_CAL);
+    IDX = IDX_CAL;
     const q = new URLSearchParams(location.search);
     if (q.get("report") && ORDER.includes(q.get("report"))) SEL.report = q.get("report");
+    const qf = q.get("fy");
+    SEL.fy = "none";
+    if (qf === "all") SEL.fy = "all";
+    else if (qf) {
+      const mt = qf.match(/^(\d{4})-(\d{2})$/);
+      if (mt) {
+        const start = Number(mt[1]);
+        if (IDX_FY.years.includes(start) && fyShort(start) === qf) SEL.fy = String(start);
+      }
+    }
     const qy = q.get("year");
     SEL.year = qy === "all" ? "all"
-      : (qy && IDX.years.map(String).includes(qy)) ? qy : String(IDX.years.at(-1));
+      : (qy && IDX_CAL.years.map(String).includes(qy)) ? qy : String(IDX_CAL.years.at(-1));
     const qm = q.get("month");
     SEL.month = qm && (qm === "all" || (Number(qm) >= 1 && Number(qm) <= 12)) ? qm : "all";
     const qp = q.get("period");
     SEL.period = qp && PERIODS.some(p => p[0] === qp) ? qp : "ytd";
     const qo = q.get("outlet");
-    SEL.outlet = qo && IDX.outlets.includes(qo) ? qo : "all";
+    SEL.outlet = qo && IDX_CAL.outlets.includes(qo) ? qo : "all";
     render();
   } catch (err) {
     root.innerHTML = `<div class="error"><b>Could not read the sheet.</b><br>${err.message}<br><br>
@@ -1049,7 +1216,7 @@ async function boot() {
 
 if (typeof window !== "undefined") window.__BUILD = BUILD;
 if (typeof document !== "undefined") boot();
-if (typeof module !== "undefined") module.exports = { buildIndex, parseCsv, dt, num, VIEWS, MONTHS };
+if (typeof module !== "undefined") module.exports = { buildIndex, buildFYIndex, parseCsv, dt, num, VIEWS, MONTHS };
 
 
 
