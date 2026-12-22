@@ -2,12 +2,12 @@
  * One report per tab (dropdown), with year / month filters, plus an outlet
  * filter for the two dealer-CA tabs. Data is read live from the Google Sheet.
  */
-const BUILD = "22 Dec 2026 10:48";
+const BUILD = "22 Dec 2026 10:50";
 const SHEET_ID = "15JZOzlxUKAStJpVLxFwRnbLMsHsV1f5B5_NeegUHVxA";
 
 const TABS = {
   both:     { gid: "1083590020", name: "BOTH DATA", annual: false },
-  perf:     { gid: "744351213",  name: "Perfromance", annual: false },
+  perf:     { gid: "744351213",  name: "Performance", annual: false },
   billing:  { gid: "1144355488", name: "BILLING REGISTER MIS", annual: false },
   offtake:  { gid: "1536373224", name: "OFF TAKE REPORT MIS", annual: false },
   smam:     { gid: "402409727",  name: "SMAM RTO SHEET", annual: false },
@@ -568,7 +568,7 @@ const VIEWS = {
 
   perf(I, y, m) {
     const view = el("div");
-    const years = I.years.slice(-6);
+    const years = FY_MODE && y !== "all" ? [Number(y)] : I.years.slice(-6);
     const sel = y === "all" ? I.years.at(-1) : y;
     const headers = ["Month"].concat(years.flatMap(yy => [`${yearShort(yy)} R`, `${yearShort(yy)} W`]));
     const rows = MONTHS.map((mn, i) => rw([mn].concat(years.flatMap(yy => [
@@ -586,8 +586,11 @@ const VIEWS = {
       [FY_MODE ? "FYs covered" : "Years covered", String(I.years.length), null,
         `${yearShort(I.years[0])}–${yearShort(I.years.at(-1))}`, "#5B6B82"]
     ]));
-    view.appendChild(card(FY_MODE ? "Performance — month × FY" : "Perfromance — month × year",
-      (m !== "all" ? `${MONTHS[m - 1]} highlighted · ` : "") + "Retail (R) and wholesale (W) per month, last six " + (FY_MODE ? "FYs" : "years") + ".",
+    view.appendChild(card(FY_MODE ? "Performance — month × FY" : "Performance — month × year",
+      (m !== "all" ? `${MONTHS[m - 1]} highlighted · ` : "") +
+      (FY_MODE && y !== "all"
+        ? `Retail (R) and wholesale (W) for FY ${fyShort(y)}.`
+        : "Retail (R) and wholesale (W) per month, last six " + (FY_MODE ? "FYs" : "years") + "."),
       table(headers, rows.concat([`<tr class="tot">${rw(totals)}</tr>`]))));
     view.appendChild(card(FY_MODE ? "FY totals" : "Year totals",
       FY_MODE ? "Retail, wholesale and VAHAN by financial year." : "Retail, wholesale and VAHAN by year.",
