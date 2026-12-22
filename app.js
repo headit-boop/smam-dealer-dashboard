@@ -2,7 +2,7 @@
  * One report per tab (dropdown), with year / month filters, plus an outlet
  * filter for the two dealer-CA tabs. Data is read live from the Google Sheet.
  */
-const BUILD = "22 Dec 2026 11:58";
+const BUILD = "22 Dec 2026 12:00";
 const SHEET_ID = "15JZOzlxUKAStJpVLxFwRnbLMsHsV1f5B5_NeegUHVxA";
 
 const TABS = {
@@ -102,6 +102,15 @@ const inr = x => {
   return "₹" + Math.round(x).toLocaleString("en-IN");
 };
 const growth = (a, b) => (!a || !b ? null : (a - b) / b);
+function growthCell(cur, prev) {
+  if (!cur) return { v: "–", cls: "zero" };
+  if (!prev) return { v: "New", cls: "pos" };
+  const g = (cur - prev) / prev;
+  return {
+    v: (g > 0 ? "▲ " : g < 0 ? "▼ " : "") + Math.abs(g * 100).toFixed(1) + "%",
+    cls: g > 0 ? "pos" : g < 0 ? "neg" : "zero"
+  };
+}
 const add = (o, k, n = 1) => { o[k] = (o[k] || 0) + n; };
 const topN = (o, n) => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).slice(0, n);
 const sum = (o = {}) => Object.values(o || {}).reduce((a, b) => a + b, 0);
@@ -568,17 +577,9 @@ const VIEWS = {
 
   perf(I, y, m) {
     const view = el("div");
-    const years = FY_MODE && y !== "all" ? [Number(y)] : I.years.slice(-6);
+    const isFyComparison = FY_MODE && y !== "all";
+    const years = I.years.slice(-6);
     const sel = y === "all" ? I.years.at(-1) : y;
-    const headers = ["Month"].concat(years.flatMap(yy => [`${yearShort(yy)} R`, `${yearShort(yy)} W`, `${yearShort(yy)} VAHAN`]));
-    const rows = MONTHS.map((mn, i) => rw([mn].concat(years.flatMap(yy => [
-      (I.sales.RETAIL[yy] || [])[i] || "–",
-      (I.sales.WHOLESALE[yy] || [])[i] || "–",
-      (I.sales.VAHAN[yy] || [])[i] || "–"])),
-      { cls: m !== "all" && i === m - 1 ? "sel" : "" }));
-    const totals = ["TOTAL"].concat(years.flatMap(yy => [
-      sum12(I.sales.RETAIL[yy]), sum12(I.sales.WHOLESALE[yy]),
-      I.sales.VAHAN[yy] ? sum12(I.sales.VAHAN[yy]) : "–"]));
     view.appendChild(kpiRow([
       [`${yearLabel(sel)} retail`, fmt(sum12(I.sales.RETAIL[sel])),
         growth(sum12(I.sales.RETAIL[sel]), sum12(I.sales.RETAIL[sel - 1])), "units", "#0A4C95"],
@@ -589,12 +590,61 @@ const VIEWS = {
       [FY_MODE ? "FYs covered" : "Years covered", String(I.years.length), null,
         `${yearShort(I.years[0])}–${yearShort(I.years.at(-1))}`, "#5B6B82"]
     ]));
-    view.appendChild(card(FY_MODE ? "Performance — month × FY" : "Performance — month × year",
-      (m !== "all" ? `${MONTHS[m - 1]} highlighted · ` : "") +
-      (FY_MODE && y !== "all"
-        ? `Retail (R), wholesale (W) and VAHAN for FY ${fyShort(y)}.`
-        : "Retail (R), wholesale (W) and VAHAN per month, last six " + (FY_MODE ? "FYs" : "years") + "."),
-      table(headers, rows.concat([`<tr class="tot">${rw(totals)}</tr>`]))));
+    if (isFyComparison) {
+      const curY = Number(y), prevY = curY - 1;
+      const curR = I.sales.RETAIL[curY] || [], prevR = I.sales.RETAIL[prevY] || [];
+      const curW = I.sales.WHOLESALE[curY] || [], prevW = I.sales.WHOLESALE[prevY] || [];
+      const curV = I.sales.VAHAN[curY] || [], prevV = I.sales.VAHAN[prevY] || [];
+      const monthCls = i => m !== "all" && i === m - 1 ? "sel" : "";
+
+      const cmpHeaders = ["Month",
+        `Retail ${yearShort(curY)}`, `Retail ${yearShort(prevY)}`,
+        `Wholesale ${yearShort(curY)}`, `Wholesale ${yearShort(prevY)}`,
+        `VAHAN ${yearShort(curY)}`, `VAHAN ${yearShort(prevY)}`];
+      const cmpRows = MONTHS.map((mn, i) => rw([
+        mn,
+        curR[i] || "–", prevR[i] || "–",
+        curW[i] || "–", prevW[i] || "–",
+        curV[i] || "–", prevV[i] || "–"
+      ], { cls: monthCls(i) }));
+      const cmpTotals = ["TOTAL", sum12(curR), sum12(prevR), sum12(curW), sum12(prevW), sum12(curV), sum12(prevV)];
+      view.appendChild(card(
+        `Performance — FY ${fyShort(curY)} vs FY ${fyShort(prevY)}`,
+        (m !== "all" ? `${MONTHS[m - 1]} highlighted · ` : "") +
+        "Month-wise retail, wholesale and VAHAN comparison.",
+        table(cmpHeaders, cmpRows.concat([`<tr class="tot">${rw(cmpTotals)}</tr>`]))));
+
+      const growHeaders = ["Month", "Retail growth", "Wholesale growth", "VAHAN growth"];
+      const growRows = MONTHS.map((mn, i) => rw([
+        mn,
+        growthCell(curR[i] || 0, prevR[i] || 0),
+        growthCell(curW[i] || 0, prevW[i] || 0),
+        growthCell(curV[i] || 0, prevV[i] || 0)
+      ], { cls: monthCls(i) }));
+      const growTotals = ["FY TOTAL",
+        growthCell(sum12(curR), sum12(prevR)),
+        growthCell(sum12(curW), sum12(prevW)),
+        growthCell(sum12(curV), sum12(prevV))];
+      view.appendChild(card(
+        `Month-wise growth — FY ${fyShort(curY)} vs FY ${fyShort(prevY)}`,
+        "Change versus the same month in the previous financial year; total row is whole-FY growth.",
+        table(growHeaders, growRows.concat([`<tr class="tot">${rw(growTotals)}</tr>`]))));
+    } else {
+      const headers = ["Month"].concat(years.flatMap(yy => [
+        `${yearShort(yy)} R`, `${yearShort(yy)} W`, `${yearShort(yy)} VAHAN`]));
+      const rows = MONTHS.map((mn, i) => rw([mn].concat(years.flatMap(yy => [
+        (I.sales.RETAIL[yy] || [])[i] || "–",
+        (I.sales.WHOLESALE[yy] || [])[i] || "–",
+        (I.sales.VAHAN[yy] || [])[i] || "–"])),
+        { cls: m !== "all" && i === m - 1 ? "sel" : "" }));
+      const totals = ["TOTAL"].concat(years.flatMap(yy => [
+        sum12(I.sales.RETAIL[yy]), sum12(I.sales.WHOLESALE[yy]),
+        I.sales.VAHAN[yy] ? sum12(I.sales.VAHAN[yy]) : "–"]));
+      view.appendChild(card(FY_MODE ? "Performance — month × FY" : "Performance — month × year",
+        (m !== "all" ? `${MONTHS[m - 1]} highlighted · ` : "") +
+        "Retail (R), wholesale (W) and VAHAN per month, last six " + (FY_MODE ? "FYs" : "years") + ".",
+        table(headers, rows.concat([`<tr class="tot">${rw(totals)}</tr>`]))));
+    }
     view.appendChild(card(FY_MODE ? "FY totals" : "Year totals",
       FY_MODE ? "Retail, wholesale and VAHAN by financial year." : "Retail, wholesale and VAHAN by year.",
       table([FY_MODE ? "FY" : "Year", "Retail", "Wholesale", "VAHAN"],
