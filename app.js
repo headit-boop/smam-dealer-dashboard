@@ -2,7 +2,7 @@
  * One report per tab (dropdown), with year / month filters, plus an outlet
  * filter for the two dealer-CA tabs. Data is read live from the Google Sheet.
  */
-const BUILD = "22 Dec 2026 12:00";
+const BUILD = "23 Dec 2026 15:35";
 const SHEET_ID = "15JZOzlxUKAStJpVLxFwRnbLMsHsV1f5B5_NeegUHVxA";
 
 const TABS = {
@@ -14,8 +14,8 @@ const TABS = {
   jammu:    { gid: "1194097827", name: "JAMMU DIVISION RTO SHEET", annual: false },
   srinagar: { gid: "782469727",  name: "SRINAGAR DIVISION RTO SHEET", annual: false },
   tatarest: { gid: "1250415802", name: "TATA MOTORS REST DEALER AND SMAM COUNT", annual: false },
-  rtoca:    { gid: "1456155471", name: "RTO SHEET DEALER CA WISE", annual: false, outlet: true },
-  rtocaavg: { gid: "1456155471", name: "RTO CA — OUTLET & CA PERFORMANCE (3M / 6M / 12M)", annual: false, outlet: true, period: true },
+  rtoca:    { gid: "1456155471", name: "RTO SHEET DEALER CA WISE", annual: false, outlet: true, ca: true },
+  rtocaavg: { gid: "1456155471", name: "RTO CA — OUTLET & CA PERFORMANCE (3M / 6M / 12M)", annual: false, outlet: true, period: true, ca: true },
   billca:   { gid: "353226043",  name: "BILLING SHEET DEALER CA WISE", annual: false, outlet: true },
   daily:    { gid: "",          name: "VAHAN DAILY HISTORY", annual: false, daily: true }
 };
@@ -518,6 +518,95 @@ function periodInfo(I, key, y, period, m) {
   return { cy, map, months, anchor, label };
 }
 
+/* CA (consultant) selection helpers for the RTO CA reports */
+function caNames(I, outlet) {
+  const names = new Set();
+  const picked = outlet && outlet !== "all" ? outlet : null;
+  for (const months of Object.values((I && I.caReg) || {})) {
+    for (const M of Object.values(months || {})) {
+      if (!M) continue;
+      if (picked) {
+        for (const k of Object.keys(M.scOut || {}))
+          if (k.startsWith(picked + "||")) names.add(k.slice(picked.length + 2));
+      } else {
+        for (const k of Object.keys(M.sc || {})) names.add(k);
+      }
+    }
+  }
+  return [...names].filter(Boolean).sort();
+}
+
+/* Month-wise registrations for one consultant, like an Excel pivot
+ * (Row Labels = CA, rows = months, Count of DATE). */
+function caMonthBreakdown(I, ca, outlet, y, months) {
+  const picked = outlet && outlet !== "all" ? outlet : null;
+  const entries = [];
+  const reg = (I && I.caReg) || {};
+  const years = (y === "all" || y == null || y === "")
+    ? Object.keys(reg).map(Number).sort((a, b) => a - b)
+    : [Number(y)];
+  for (const yy of years) {
+    const mm = reg[String(yy)] || {};
+    const monthKeys = months && months.length
+      ? months : Object.keys(mm).map(Number).sort((a, b) => a - b);
+    for (const m of monthKeys) {
+      const M = mm[String(m)] || {};
+      const n = picked
+        ? ((M.scOut || {})[picked + "||" + ca] || 0)
+        : ((M.sc || {})[ca] || 0);
+      if (!n) continue;
+      let label;
+      if (FY_MODE) {
+        const c = fyCal(yy, m);
+        label = `${CAL_MONTHS[c.m - 1]}-${String(c.y).slice(-2)}`;
+      } else {
+        label = `${MONTHS[m - 1] || CAL_MONTHS[m - 1]}-${String(yy).slice(-2)}`;
+      }
+      entries.push([label, n]);
+    }
+  }
+  return entries;
+}
+
+function caMonthCard(ca, entries, outlet, scope) {
+  const title = `Month-wise — ${titleCase(ca)}`;
+  const hint = `Count of registrations by month${outlet ? " · " + titleCase(outlet) : ""}${scope ? " · " + scope : ""}`;
+  if (!entries.length)
+    return card(title, hint, el("p", "hint", "No registrations for this consultant in this selection."));
+  const total = entries.reduce((a, x) => a + x[1], 0);
+  return card(title, hint, table(["Month", "Registrations"],
+    entries.map(([label, n]) => rw([label, fmt(n)]))
+      .concat([rw(["Grand Total", fmt(total)], { cls: "tot" })])));
+}
+
+function wireCaRows(tbl, names) {
+  const trs = [...tbl.querySelectorAll("tbody tr")];
+  trs.forEach((tr, i) => {
+    if (names[i] == null || typeof SEL === "undefined") return;
+    tr.style.cursor = "pointer";
+    tr.title = "Click to see this CA month by month";
+    tr.onclick = () => {
+      SEL.ca = SEL.ca === names[i] ? "all" : names[i];
+      syncUrl();
+      render();
+    };
+  });
+}
+
+function wireOutletRows(tbl, keys) {
+  const trs = [...tbl.querySelectorAll("tbody tr")];
+  trs.forEach((tr, i) => {
+    if (keys[i] == null || typeof SEL === "undefined") return;
+    tr.style.cursor = "pointer";
+    tr.title = "Click to filter this outlet";
+    tr.onclick = () => {
+      SEL.outlet = SEL.outlet === keys[i] ? "all" : keys[i];
+      syncUrl();
+      render();
+    };
+  });
+}
+
 /* ------------------------------------------------------------------- views */
 const VIEWS = {
   both(I, y, m) {
@@ -853,95 +942,98 @@ const VIEWS = {
     return view;
   },
 
-  rtoca(I, y, m, outlet) {
-
+  rtoca(I, y, m, outlet, period, ca) {
     const map = yearMap(I.caReg, y);
-
     const ms = monthList(map, m);
-
     const outlets = mergeCounters(ms, "outlet");
-
     const scAll = mergeCounters(ms, "sc");
-
     if (!sum(scAll)) return empty(`RTO SHEET DEALER CA WISE has no registrations for ${yearLabel(y)}${m === "all" ? "" : " " + MONTHS[m - 1]}.`,
-
       `The tab covers ${rangeText(I, "rtoca")}.`);
 
     const scOut = mergeCounters(ms, "scOut");
-
     const picked = outlet && outlet !== "all" ? outlet : null;
-
+    const caPicked = ca && ca !== "all" ? ca : null;
     const sc = picked
-
       ? Object.fromEntries(Object.entries(scOut).filter(([k]) => k.startsWith(picked + "||"))
-
-        .map(([k, v]) => [k.split("||")[1], v]))
-
+        .map(([k, v]) => [k.slice(picked.length + 2), v]))
       : scAll;
 
-    const regs = picked ? sum(sc) : sum(scAll);
+    const caOutlets = {};
+    if (caPicked) {
+      for (const [k, v] of Object.entries(scOut)) {
+        const i = k.indexOf("||");
+        const o = k.slice(0, i), c = k.slice(i + 2);
+        if (c !== caPicked) continue;
+        if (picked && o !== picked) continue;
+        caOutlets[o] = (caOutlets[o] || 0) + v;
+      }
+    }
+    const shownOutlets = caPicked ? caOutlets : outlets;
+    const base = picked ? sum(outlets) : sum(scAll);
+    const regs = caPicked ? sum(caOutlets) : (picked ? sum(sc) : sum(scAll));
+
+    if (caPicked && !regs)
+      return empty(`No registrations for ${titleCase(caPicked)} in this selection.`,
+        "Pick another CA above, or click the CA again to clear the filter.");
 
     const view = el("div");
-
+    const top = topN(shownOutlets, 1)[0];
     view.appendChild(kpiRow([
-
-      ["Registrations", fmt(regs), null, picked ? `outlet: ${titleCase(picked)}` : "all outlets", "#0A4C95"],
-
-      picked
-
-        ? ["Share of all", pct(sum(outlets) ? regs / sum(outlets) * 100 : null), null, `of ${fmt(sum(outlets))} registrations`, "#128C7E"]
-
+      ["Registrations", fmt(regs), null,
+        caPicked ? `${titleCase(caPicked)}${picked ? " · " + titleCase(picked) : ""}` : (picked ? `outlet: ${titleCase(picked)}` : "all outlets"), "#0A4C95"],
+      (picked || caPicked)
+        ? ["Share of all", pct(base ? regs / base * 100 : null), null, `of ${fmt(base)} registrations`, "#128C7E"]
         : ["Outlets", String(Object.keys(outlets).length), null, "in the selection", "#128C7E"],
-
       picked
-
         ? ["Outlet", titleCase(picked), null, "selected above", "#6C4AB6"]
-
-        : ["Top outlet", topN(outlets, 1)[0]?.[0] || "–", null, `${fmt(topN(outlets, 1)[0]?.[1] || 0)} registrations`, "#6C4AB6"],
-
-      ["Consultants", String(Object.keys(sc).length), null, picked ? "in this outlet" : "active", "#5B6B82"]
-
+        : ["Top outlet", top ? titleCase(top[0]) : "–", null, `${fmt(top ? top[1] : 0)} registrations`, "#6C4AB6"],
+      caPicked
+        ? ["Consultant", titleCase(caPicked), null, "selected above", "#5B6B82"]
+        : ["Consultants", String(Object.keys(sc).length), null, picked ? "in this outlet" : "active", "#5B6B82"]
     ]));
 
+    if (caPicked) {
+      const entries = caMonthBreakdown(I, caPicked, picked, "all", null);
+      view.appendChild(caMonthCard(caPicked, entries, picked, "all dates in the sheet"));
+    }
+
     const g = el("div", "grid2");
+    const outRows = Object.entries(shownOutlets).sort((a, b) => b[1] - a[1]);
+    const outTbl = table(["Outlet", "Registrations", "Share"],
+      outRows.map(([k, v]) => rw([titleCase(k), fmt(v), pct(regs ? v / regs * 100 : null)],
+        { cls: picked === k ? "sel" : "" })));
+    wireOutletRows(outTbl, outRows.map(x => x[0]));
+    g.appendChild(card(`Outlet-wise count${caPicked ? " — " + titleCase(caPicked) : ""}`,
+      "Registrations handled by each outlet.", outTbl));
 
-    g.appendChild(card("Outlet-wise count", "Registrations handled by each outlet.",
-
-      table(["Outlet", "Registrations", "Share"], Object.entries(outlets).sort((a, b) => b[1] - a[1])
-
-        .map(([k, v]) => rw([titleCase(k), fmt(v), pct(regs ? v / sum(outlets) * 100 : null)],
-
-          { cls: picked === k ? "sel" : "" })))));
-
+    const caRows = caPicked
+      ? Object.entries(sc).filter(([k]) => k === caPicked)
+      : topN(sc, 20);
+    const caTbl = table(["Consultant", "Registrations"],
+      caRows.map(([k, v]) => rw([k, fmt(v)], { cls: caPicked === k ? "sel" : "" })));
+    wireCaRows(caTbl, caRows.map(x => x[0]));
     g.appendChild(card(`Sales consultants${picked ? " — " + titleCase(picked) : ""}`,
-
-      picked ? "Consultants who registered vehicles at this outlet." : "Top 20 consultants overall.",
-
-      table(["Consultant", "Registrations"], topN(sc, 20).map(([k, v]) => rw([k, fmt(v)])))));
-
+      picked ? "Consultants who registered vehicles at this outlet. Click a name for month-wise."
+        : "Top 20 consultants overall. Click a name for month-wise.",
+      caTbl));
     view.appendChild(g);
 
-    view.appendChild(card("Month by month", yearCardLabel(y),
-
-      table(["Month", "Registrations", "Outlets active"], MONTHS.map((mn, i) => {
-
-        const M = map[i + 1] || {};
-
-        return rw([mn, fmt(sum(M.sc || {})), String(Object.keys(M.outlet || {}).length)],
-
-          { cls: m !== "all" && i === m - 1 ? "sel" : "" });
-
-      }))));
-
+    if (!caPicked) {
+      view.appendChild(card("Month by month", yearCardLabel(y),
+        table(["Month", "Registrations", "Outlets active"], MONTHS.map((mn, i) => {
+          const M = map[i + 1] || {};
+          return rw([mn, fmt(sum(M.sc || {})), String(Object.keys(M.outlet || {}).length)],
+            { cls: m !== "all" && i === m - 1 ? "sel" : "" });
+        }))));
+    }
     return view;
-
   },
 
 
 
 
 
-  rtocaavg(I, y, m, outlet, period) {
+  rtocaavg(I, y, m, outlet, period, ca) {
     const P = periodInfo(I, "rtoca", y, period, m);
     const ms = P.months.map(mm => P.map[String(mm)] || {});
     const sc = mergeCounters(ms, "sc");
@@ -951,52 +1043,90 @@ const VIEWS = {
     const scOut = mergeCounters(ms, "scOut");
     const regs = sum(sc);
     const picked = outlet && outlet !== "all" ? outlet : null;
+    const caPicked = ca && ca !== "all" ? ca : null;
     const caPerOutlet = {};
     for (const k of Object.keys(scOut)) {
-      const [o, c] = k.split("||");
-      (caPerOutlet[o] ||= new Set()).add(c);
+      const i = k.indexOf("||");
+      (caPerOutlet[k.slice(0, i)] ||= new Set()).add(k.slice(i + 2));
     }
     const scPicked = picked
       ? Object.fromEntries(Object.entries(scOut).filter(([k]) => k.startsWith(picked + "||"))
-        .map(([k, v]) => [k.split("||")[1], v]))
+        .map(([k, v]) => [k.slice(picked.length + 2), v]))
       : sc;
+
+    const caOutlets = {};
+    if (caPicked) {
+      for (const [k, v] of Object.entries(scOut)) {
+        const i = k.indexOf("||");
+        const o = k.slice(0, i), c = k.slice(i + 2);
+        if (c !== caPicked) continue;
+        if (picked && o !== picked) continue;
+        caOutlets[o] = (caOutlets[o] || 0) + v;
+      }
+    }
+    const shownOutlets = caPicked ? caOutlets : outlets;
+    const basePicked = picked ? sum(scPicked) : regs;
+    const shownRegs = caPicked ? sum(caOutlets) : basePicked;
     const nM = P.months.length;
 
     const view = el("div");
     view.appendChild(kpiRow([
-      [`Registrations · ${P.label}`, fmt(picked ? sum(scPicked) : regs), null,
-        picked ? `outlet ${titleCase(picked)}` : `${nM} month${nM > 1 ? "s" : ""}`, "#0A4C95"],
-      ["Average / month", ((picked ? sum(scPicked) : regs) / nM).toFixed(1), null,
+      [`Registrations · ${P.label}`, fmt(shownRegs), null,
+        caPicked ? `${titleCase(caPicked)}${picked ? " · " + titleCase(picked) : ""}`
+          : (picked ? `outlet ${titleCase(picked)}` : `${nM} month${nM > 1 ? "s" : ""}`), "#0A4C95"],
+      ["Average / month", (shownRegs / nM).toFixed(1), null,
         `over ${nM} month${nM > 1 ? "s" : ""}`, "#128C7E"],
-      ["CAs active", String(Object.keys(scPicked).length), null,
-        picked ? `at ${titleCase(picked)}` : "in the period", "#6C4AB6"],
-      ["Outlets", String(Object.keys(outlets).length), null, "with registrations", "#E07B00"]
+      caPicked
+        ? ["Share of period", pct(basePicked ? shownRegs / basePicked * 100 : null), null,
+            `of ${fmt(basePicked)} registrations`, "#6C4AB6"]
+        : ["CAs active", String(Object.keys(scPicked).length), null,
+            picked ? `at ${titleCase(picked)}` : "in the period", "#6C4AB6"],
+      caPicked
+        ? ["Outlets worked", String(Object.keys(caOutlets).length), null, "by this CA", "#E07B00"]
+        : ["Outlets", String(Object.keys(outlets).length), null, "with registrations", "#E07B00"]
     ]));
 
-    const g = el("div", "grid2");
-    g.appendChild(card("Outlet-wise performance",
-      "Registrations, monthly average and how many CAs worked each outlet.",
-      table(["Outlet", "Registrations", "Avg/month", "CAs", "Share"],
-        Object.entries(outlets).sort((a, b) => b[1] - a[1]).map(([k, v]) => rw([
-          titleCase(k), fmt(v), (v / nM).toFixed(1), String((caPerOutlet[k] || new Set()).size),
-          pct(regs ? v / regs * 100 : null)], { cls: picked === k ? "sel" : "" })))));
+    if (caPicked) {
+      const entries = caMonthBreakdown(I, caPicked, picked, "all", null);
+      view.appendChild(caMonthCard(caPicked, entries, picked, "all dates in the sheet"));
+    }
 
+    const g = el("div", "grid2");
+    const outRows = Object.entries(shownOutlets).sort((a, b) => b[1] - a[1]);
+    const outHeaders = caPicked
+      ? ["Outlet", "Registrations", "Avg/month", "Share"]
+      : ["Outlet", "Registrations", "Avg/month", "CAs", "Share"];
+    const outTbl = table(outHeaders, outRows.map(([k, v]) => {
+      const cells = [titleCase(k), fmt(v), (v / nM).toFixed(1)];
+      if (!caPicked) cells.push(String((caPerOutlet[k] || new Set()).size));
+      cells.push(pct(shownRegs ? v / shownRegs * 100 : null));
+      return rw(cells, { cls: picked === k ? "sel" : "" });
+    }));
+    wireOutletRows(outTbl, outRows.map(x => x[0]));
+    g.appendChild(card(`Outlet-wise performance${caPicked ? " — " + titleCase(caPicked) : ""}`,
+      caPicked ? `Outlets where ${titleCase(caPicked)} registered vehicles.`
+        : "Registrations, monthly average and how many CAs worked each outlet.", outTbl));
+
+    const caRows = Object.entries(scPicked).sort((a, b) => b[1] - a[1]);
+    const caTbl = table(["Consultant", "Registrations", "Avg/month", "Share"],
+      caRows.map(([k, v]) => rw([
+        k, fmt(v), (v / nM).toFixed(1),
+        pct(basePicked ? v / basePicked * 100 : null)], { cls: caPicked === k ? "sel" : "" })));
+    wireCaRows(caTbl, caRows.map(x => x[0]));
     g.appendChild(card(`CA-wise performance${picked ? " — " + titleCase(picked) : ""}`,
-      picked ? `Only ${titleCase(picked)}: ${fmt(sum(scPicked))} registrations over ${nM} months.`
-        : "Every consultant, all outlets.",
-      table(["Consultant", "Registrations", "Avg/month", "Share"],
-        Object.entries(scPicked).sort((a, b) => b[1] - a[1]).map(([k, v]) => rw([
-          k, fmt(v), (v / nM).toFixed(1),
-          pct((picked ? sum(scPicked) : regs) ? v / (picked ? sum(scPicked) : regs) * 100 : null)])))));
+      picked ? `Consultants at ${titleCase(picked)}. Click a CA for month-wise data.`
+        : "Every consultant, all outlets. Click a CA for month-wise data.", caTbl));
     view.appendChild(g);
 
-    view.appendChild(card("Month by month", `${yearLabel(P.cy)} · selected period highlighted`,
-      table(["Month", "Registrations", "CAs", "Outlets active", "Avg / CA"], MONTHS.map((mn, i) => {
-        const M = P.map[String(i + 1)] || {};
-        const n = sum(M.sc || {}), nc = Object.keys(M.sc || {}).length;
-        return rw([mn, fmt(n), nc, Object.keys(M.outlet || {}).length, nc ? (n / nc).toFixed(1) : "–"],
-          { cls: P.months.includes(i + 1) ? "sel" : "" });
-      }))));
+    if (!caPicked) {
+      view.appendChild(card("Month by month", `${yearLabel(P.cy)} · selected period highlighted`,
+        table(["Month", "Registrations", "CAs", "Outlets active", "Avg / CA"], MONTHS.map((mn, i) => {
+          const M = P.map[String(i + 1)] || {};
+          const n = sum(M.sc || {}), nc = Object.keys(M.sc || {}).length;
+          return rw([mn, fmt(n), nc, Object.keys(M.outlet || {}).length, nc ? (n / nc).toFixed(1) : "–"],
+            { cls: P.months.includes(i + 1) ? "sel" : "" });
+        }))));
+    }
     return view;
   },
 
@@ -1103,7 +1233,7 @@ const VIEWS = {
 
 /* -------------------------------------------------------------------- boot */
 let IDX = null, IDX_CAL = null, IDX_FY = null;
-const SEL = { report: "both", year: null, month: "all", fy: "none", outlet: "all", period: "ytd" };
+const SEL = { report: "both", year: null, month: "all", fy: "none", outlet: "all", ca: "all", period: "ytd" };
 
 function toolbar() {
   const bar = el("div", "toolbar");
@@ -1146,6 +1276,13 @@ function toolbar() {
     bar.appendChild(field("Outlet", "sel-outlet",
       [["all", "All outlets"]].concat(IDX.outlets.map(o => [o, titleCase(o)])), String(SEL.outlet)));
   }
+  if (TABS[SEL.report].ca) {
+    const cas = caNames(IDX, SEL.outlet);
+    if (SEL.ca !== "all" && !cas.includes(SEL.ca)) cas.push(SEL.ca);
+    cas.sort();
+    bar.appendChild(field("CA", "sel-ca",
+      [["all", "All CAs"]].concat(cas.map(c => [c, titleCase(c)])), String(SEL.ca)));
+  }
   const btn = el("button", "refresh", "↻ Reload sheet");
   btn.onclick = () => boot();
   bar.appendChild(btn);
@@ -1161,6 +1298,7 @@ function syncUrl() {
     else q.set("fy", SEL.fy === "all" ? "all" : fyShort(SEL.fy));
     if (TABS[SEL.report].period) q.set("period", SEL.period);
     if (TABS[SEL.report].outlet && SEL.outlet !== "all") q.set("outlet", SEL.outlet);
+    if (TABS[SEL.report].ca && SEL.ca !== "all") q.set("ca", SEL.ca);
     history.replaceState(null, "", "?" + q.toString());
   } catch (e) { /* ignore */ }
 }
@@ -1183,7 +1321,7 @@ function render() {
   const y = FY_MODE ? (SEL.fy === "all" ? "all" : Number(SEL.fy)) : SEL.year;
   const m = SEL.month;
   document.getElementById("sel-report").onchange = e => {
-    SEL.report = e.target.value; SEL.outlet = "all"; syncUrl(); render();
+    SEL.report = e.target.value; SEL.outlet = "all"; SEL.ca = "all"; syncUrl(); render();
   };
   const sf = document.getElementById("sel-fy");
   if (sf) sf.onchange = e => { SEL.fy = e.target.value; SEL.month = "all"; syncUrl(); render(); };
@@ -1195,6 +1333,8 @@ function render() {
   if (sp) sp.onchange = e => { SEL.period = e.target.value; syncUrl(); render(); };
   const so = document.getElementById("sel-outlet");
   if (so) so.onchange = e => { SEL.outlet = e.target.value; syncUrl(); render(); };
+  const sca = document.getElementById("sel-ca");
+  if (sca) sca.onchange = e => { SEL.ca = e.target.value; syncUrl(); render(); };
 
   const title = el("div", "reporthead");
   if (TABS[SEL.report].daily) {
@@ -1204,13 +1344,14 @@ function render() {
     title.innerHTML = `<span class="pill">${TABS[SEL.report].name}</span>
       <span class="muted">${yearLabel(y)} · ${m === "all" ? (SEL.fy === "none" ? "all months" : "all months (Apr-Mar)") : MONTHS[m - 1]}` +
       (TABS[SEL.report].period ? ` · ${(PERIODS.find(p => p[0] === SEL.period) || ["", ""])[1]}` : "") +
-      (TABS[SEL.report].outlet && SEL.outlet !== "all" ? ` · outlet ${titleCase(SEL.outlet)}` : "") + `</span>`;
+      (TABS[SEL.report].outlet && SEL.outlet !== "all" ? ` · outlet ${titleCase(SEL.outlet)}` : "") +
+      (TABS[SEL.report].ca && SEL.ca !== "all" ? ` · CA ${titleCase(SEL.ca)}` : "") + `</span>`;
   }
   root.appendChild(title);
 
   const body = el("div", "report");
   try {
-    body.appendChild(VIEWS[SEL.report](IDX, y === "all" ? "all" : Number(y), m, SEL.outlet, SEL.period));
+    body.appendChild(VIEWS[SEL.report](IDX, y === "all" ? "all" : Number(y), m, SEL.outlet, SEL.period, SEL.ca));
   } catch (err) {
     body.appendChild(el("div", "error", `<b>This report could not be drawn.</b><br>${err.message}`));
   }
@@ -1263,6 +1404,9 @@ async function boot() {
     SEL.period = qp && PERIODS.some(p => p[0] === qp) ? qp : "ytd";
     const qo = q.get("outlet");
     SEL.outlet = qo && IDX_CAL.outlets.includes(qo) ? qo : "all";
+    const qca = q.get("ca");
+    SEL.ca = qca && TABS[SEL.report].ca &&
+      caNames(IDX_CAL, SEL.outlet).includes(qca) ? qca : "all";
     render();
   } catch (err) {
     root.innerHTML = `<div class="error"><b>Could not read the sheet.</b><br>${err.message}<br><br>
